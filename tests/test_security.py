@@ -163,6 +163,11 @@ def test_programs_that_can_write_or_execute_are_never_low(command):
         "-" * 19000,
         "rm " * 6000,
         "x" * 100_000,
+        "A_" * 50_000,
+        "PASSWORD_" * 12_000,
+        "curl -u a " * 3000,
+        "mysql " * 4000,
+        'a="' * 20_000,
         "rm -rf " + "y" * 50_000,
     ],
 )
@@ -199,3 +204,181 @@ def test_basic_credentials_are_redacted():
     assert redact_text("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==") == (
         "Authorization: Basic [REDACTED]"
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DB_PASSWORD=s3cretpassw0rd ./run.sh",
+        "export GITHUB_TOKEN=s3cretpassw0rd",
+        "PGPASSWORD=s3cretpassw0rd psql -h db",
+        "MY_SECRET=s3cretpassw0rd make deploy",
+        "AWS_SECRET_ACCESS_KEY=s3cretpassw0rd aws s3 ls",
+        "env STRIPE_API_KEY=s3cretpassw0rd node server.js",
+        "MYSQL_PWD=s3cretpassw0rd mysqldump db",
+        "SIGNING_KEY=s3cretpassw0rd ./sign.sh",
+        "curl -u deploy:s3cretpassw0rd https://example.test",
+        "curl --user deploy:s3cretpassw0rd https://example.test",
+        "mysql -uroot -ps3cretpassw0rd app",
+        "mysqldump -h db -ps3cretpassw0rd app",
+        "sshpass -p s3cretpassw0rd ssh host",
+        "sk_live_51HabcDEFghiJKLmnoPQRstu",
+        "rk_test_51HabcDEFghiJKLmnoPQRstu",
+        "glpat-abcDEFghiJKLmnoPQRstu",
+        "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+        "npm_abcdefghijklmnopqrstuvwxyz0123456789",
+        "hf_abcdefghijklmnopqrstuvwxyzABCDEFGH",
+        "https://hooks.slack.com/services/T00000000/B00000000/abcdefghijklmnopqrstuvwx",
+    ],
+)
+def test_env_assignments_command_flags_and_more_token_shapes_are_redacted(text):
+    redacted = redact_text(text)
+
+    assert "[REDACTED]" in redacted
+    for secret in (
+        "s3cretpassw0rd",
+        "51HabcDEFghiJKLmnoPQRstu",
+        "abcDEFghiJKLmnoPQRstu",
+        "SyA1234567890abcdefghijklmnopqrstuv",
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGH",
+        "abcdefghijklmnopqrstuvwx",
+    ):
+        assert secret not in redacted
+
+
+def test_env_assignment_redaction_keeps_the_variable_name_and_command():
+    assert redact_text("DB_PASSWORD=hunter2 GITHUB_TOKEN=abc123 ./deploy.sh") == (
+        "DB_PASSWORD=[REDACTED] GITHUB_TOKEN=[REDACTED] ./deploy.sh"
+    )
+    assert redact_text("curl -u deploy:hunter2 https://example.test") == (
+        "curl -u deploy:[REDACTED] https://example.test"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DB_PASSWORD='two words' ./run.sh",
+        'DB_PASSWORD="two words" ./run.sh',
+        "--password 'two words' --verbose",
+        "password='two words'",
+    ],
+)
+def test_quoted_secret_values_are_redacted_whole(text):
+    redacted = redact_text(text)
+
+    assert "two" not in redacted
+    assert "words" not in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MAX_TOKENS=4096 python run.py",
+        "PWD=/home/user/project make",
+        "PATH=/usr/bin:/bin ls",
+        "KEY=value",
+        "KEYBOARD_LAYOUT=us setxkbmap",
+        "docker run -u 1000:1000 image",
+        "sort -u names.txt",
+        "ssh -p 2222 host",
+        "mkdir -p build/output",
+        "mysql -P 3306 -h db app",
+        "mysql -p app",
+        "src/monkey_patch.py",
+    ],
+)
+def test_ordinary_assignments_and_flags_are_not_redacted(text):
+    assert redact_text(text) == text
+
+
+def test_camel_case_sensitive_metadata_keys_are_redacted():
+    from glassbox.security import redact
+
+    redacted = redact(
+        {
+            "clientSecret": "one",
+            "authToken": "two",
+            "privateKey": "three",
+            "dbPassword": "four",
+            "Cookie": "five",
+            "tokensUsed": 12,
+            "keyboard": "us",
+        }
+    )
+
+    assert redacted == {
+        "clientSecret": "[REDACTED]",
+        "authToken": "[REDACTED]",
+        "privateKey": "[REDACTED]",
+        "dbPassword": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "tokensUsed": 12,
+        "keyboard": "us",
+    }
+
+
+def test_shell_secrets_recorded_by_the_hook_never_reach_the_ledger(tmp_path):
+    from glassbox.hooks import handle_claude_code_hook
+
+    data_dir = tmp_path / "data"
+    store = EventStore(data_dir)
+    handle_claude_code_hook(
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "DB_PASSWORD=s3cretpassw0rd ./deploy.sh"},
+            "session_id": "session",
+            "tool_use_id": "tool",
+            "cwd": str(tmp_path),
+        },
+        data_dir=data_dir,
+        record=store.append,
+    )
+
+    stored = store.list_events()[0]
+    assert stored["target"] == "DB_PASSWORD=[REDACTED] ./deploy.sh"
+    assert stored["metadata"]["command"] == "DB_PASSWORD=[REDACTED] ./deploy.sh"
+    assert b"s3cretpassw0rd" not in (data_dir / "glassbox.db").read_bytes()
+    assert store.verify()["valid"] is True
+
+
+def test_json_style_secret_in_a_command_body_is_redacted():
+    redacted = redact_text(
+        """curl -d '{"user":"deploy","password":"s3cret passw0rd"}' https://example.test"""
+    )
+
+    assert "s3cret" not in redacted
+    assert "passw0rd" not in redacted
+    assert "deploy" in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'client --password "abc\\"defsecret" --verbose',
+        "client --password 'abc'defsecret --verbose",
+        "client --password 'abc'\"two defsecret\" --verbose",
+        'DB_PASSWORD="abc\\"defsecret" ./run.sh',
+        "DB_PASSWORD='abc'defsecret ./run.sh",
+        'password=abc"defsecret next',
+        "sshpass -p 'abc'defsecret ssh host",
+    ],
+)
+def test_escaped_quotes_and_adjacent_fragments_stay_inside_the_redaction(text):
+    redacted = redact_text(text)
+
+    assert "abc" not in redacted
+    assert "defsecret" not in redacted
+    assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["api-key-production", "api_key_production", "x-api-key", "refresh-token-v2"],
+)
+def test_hyphenated_sensitive_metadata_keys_are_redacted(key):
+    from glassbox.security import redact
+
+    assert redact({key: "hunter2"}) == {key: "[REDACTED]"}
