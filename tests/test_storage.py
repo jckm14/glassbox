@@ -647,3 +647,58 @@ def test_export_describes_a_single_ledger_state(tmp_path, monkeypatch):
     assert writer_error == []
     assert len(exported["events"]) == exported["verification"]["event_count"] == 1
     assert exported["head"]["head_hash"] == exported["events"][-1]["receipt_hash"]
+
+
+def test_export_matches_the_paged_listing_after_pruning(tmp_path):
+    store = EventStore(tmp_path / "data")
+    for index in range(7):
+        _write_event(store, f"file-{index}.txt")
+    store.prune_snapshots(keep_last=3)
+    _write_event(store, "after-prune.txt")
+
+    paged: list[dict] = []
+    before_id = None
+    while True:
+        page = store.page_events(3, before_id=before_id)
+        paged.extend(page["events"])
+        before_id = page["next_before_id"]
+        if before_id is None:
+            break
+    exported = store.export()
+
+    assert exported["events"] == list(reversed(paged))
+    assert [event["id"] for event in exported["events"]] == list(range(1, 10))
+    assert any(event["snapshot_pruned"] for event in exported["events"])
+
+
+def test_chain_only_verification_skips_stored_content(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    app = create_app(data_dir=tmp_path / "data", workspace=workspace)
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        _write_event(app.state.store)
+        for name in _snapshot_files(app.state.store):
+            os.unlink(tmp_path / "data" / "snapshots" / name)
+
+        chain_only = client.get("/api/verify", params={"snapshots": "false"}).json()
+        full = client.get("/api/verify").json()
+
+    assert chain_only == {"valid": True, "event_count": 1, "broken_at": None}
+    assert full == {"valid": False, "event_count": 1, "broken_at": 1}
+
+
+def test_dashboard_polls_the_head_and_can_verify_the_chain_only(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    app = create_app(data_dir=tmp_path / "data", workspace=workspace)
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        script = client.get("/static/app.js").text
+
+    poll = script[
+        script.index("async function poll()") : script.index("async function start()")
+    ]
+    assert "'/api/head'" in poll
+    assert poll.index("'/api/head'") < poll.index("'/api/stats'")
+    assert "/api/verify?snapshots=false" in script
