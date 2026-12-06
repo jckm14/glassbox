@@ -284,7 +284,7 @@ Rolling back a `file.create` or `file.delete` receipt applies the same chain, wo
 | `GET` | `/api/events/{id}` | One receipt |
 | `GET` | `/api/events/{id}/diff` | Recorded change; `403` unless the server runs with `--show-diffs` |
 | `POST` | `/api/events/{id}/rollback` | Confirm and apply a safe file rollback |
-| `GET` | `/api/verify` | Verify the complete receipt chain |
+| `GET` | `/api/verify` | Verify the complete receipt chain; `snapshots=false` skips the stored snapshot and diff check |
 | `GET` | `/api/stats` | Whole-ledger counts, agents, sessions, and chain head |
 | `GET` | `/api/head` | Latest receipt hash |
 | `GET` | `/api/export` | Every receipt with the verification result |

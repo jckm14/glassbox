@@ -131,8 +131,11 @@ class GlassboxClient:
         )
         return result
 
-    def verify(self) -> dict[str, Any]:
-        result: dict[str, Any] = self._request("GET", "/api/verify")
+    def verify(self, *, snapshots: bool = True) -> dict[str, Any]:
+        """Verify the chain; ``snapshots=False`` skips the stored-content check."""
+        result: dict[str, Any] = self._request(
+            "GET", "/api/verify", query=None if snapshots else {"snapshots": False}
+        )
         return result
 
     def head(self) -> dict[str, Any]:

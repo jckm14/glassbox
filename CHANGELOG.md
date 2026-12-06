@@ -4,6 +4,12 @@ All notable changes to Glassbox are documented in this file. The project follows
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard polls `/api/head` instead of `/api/stats` to detect new receipts, and while receipts keep arriving it re-reads stored snapshots at most once a minute, verifying the receipt chain only in between. Opening the dashboard and the verify button still run the full check
+- `GET /api/verify` accepts `snapshots=false` to verify the receipt chain without reading stored snapshots and diffs; `GlassboxClient.verify(snapshots=False)` does the same
+- Export reads the ledger once instead of once per 500 receipts
+
 ### Security
 
 - Redaction now covers `NAME=value` assignments whose name denotes a credential (`DB_PASSWORD=…`, `GITHUB_TOKEN=…`, `AWS_SECRET_ACCESS_KEY=…`), which shell commands recorded by the Claude Code hook previously stored as submitted

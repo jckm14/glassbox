@@ -336,7 +336,10 @@ def _build_app(
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     @app.get("/api/verify")
-    def verify_receipts() -> dict[str, Any]:
-        return app.state.store.verify()
+    def verify_receipts(snapshots: bool = True) -> dict[str, Any]:
+        # ``snapshots=false`` checks the receipt chain only and skips reading
+        # every stored snapshot and diff.
+        result: dict[str, Any] = app.state.store.verify(check_snapshots=snapshots)
+        return result
 
     return app
