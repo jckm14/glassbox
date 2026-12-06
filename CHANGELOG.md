@@ -4,6 +4,15 @@ All notable changes to Glassbox are documented in this file. The project follows
 
 ## [Unreleased]
 
+### Security
+
+- Redaction now covers `NAME=value` assignments whose name denotes a credential (`DB_PASSWORD=…`, `GITHUB_TOKEN=…`, `AWS_SECRET_ACCESS_KEY=…`), which shell commands recorded by the Claude Code hook previously stored as submitted
+- Redaction also covers `curl -u user:password`, the MySQL clients' attached `-p` password, `sshpass -p`, JSON-style `"password": "…"` pairs, Slack webhook URLs, and Stripe, GitLab, Google, npm, Hugging Face, and PyPI token shapes
+- A quoted secret value is redacted whole instead of only up to its first space
+- camelCase metadata keys such as `clientSecret`, `authToken`, and `privateKey` are treated as sensitive, as are `cookie` keys and names ending in `_key`, `_pass`, or `_pwd`
+
+Receipts recorded before this change are not rewritten; secrets already stored in an existing ledger remain there.
+
 ## [0.2.0] - 2026-10-12
 
 ### Added

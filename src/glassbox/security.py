@@ -17,6 +17,13 @@ _TOKEN_SHAPES = (
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    # Stripe secret, restricted, and webhook-signing keys.
+    re.compile(r"\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bpypi-[A-Za-z0-9_-]{40,}"),
 )
 _AUTH_SCHEME = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}")
 # "Basic" is also an ordinary word, so require something that looks encoded.
@@ -25,16 +32,63 @@ _BASIC_AUTH = re.compile(
 )
 # Anchored on the literal "://" so matching stays linear on long inputs.
 _URL_USERINFO = re.compile(r"(://[^\s/:@]+:)[^\s/@]+@")
+_SLACK_WEBHOOK = re.compile(r"(?i)(://hooks\.slack\.com/services/)[A-Za-z0-9/_-]+")
+# A quoted value is taken whole, so a secret containing spaces is not cut at
+# the first one. The unquoted form is the fallback and is tried last.
+_VALUE = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""
 _SECRET_FLAG = re.compile(
-    r"(?i)(--?(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret))(\s+|=)(?!\[REDACTED\])[^\s,;]+"
+    r"(?i)(--?(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret))(\s+|=)(?!\[REDACTED\])"
+    + _VALUE
 )
 _SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b(api[_-]?key|token|password|passwd|secret)\s*[:=]\s*(?!\[REDACTED\])[^\s,;]+"
+    r"(?i)\b(api[_-]?key|token|password|passwd|secret)[\"']?\s*[:=]\s*(?!\[REDACTED\])"
+    + _VALUE
 )
+# NAME=value as in ``DB_PASSWORD=... ./deploy.sh``. The look-behind admits a
+# match only at the start of a name and the name is matched possessively, so
+# the cost stays linear; whether the name is sensitive is decided afterwards.
+_NAMED_ASSIGNMENT = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*+)=(?!\[REDACTED\])" + _VALUE
+)
+# ``-u user:password`` (curl). Numeric pairs such as ``docker run -u 1000:1000``
+# are user and group IDs, not credentials.
+_USER_PASSWORD_FLAG = re.compile(
+    r"(?<!\S)(-u|--user)([\s=]+)(?!\d+:\d+(?:\s|$))([^\s:]+):(?!\[REDACTED\])\S+"
+)
+# MySQL clients take the password attached to a lowercase ``-p``. The window
+# after the program name is bounded to keep matching linear.
+_MYSQL_PASSWORD_FLAG = re.compile(
+    r"(\b(?i:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^;&|\n]{0,300}?\s-p)(?!\[REDACTED\])\S+"
+)
+_SSHPASS_FLAG = re.compile(r"(\bsshpass\s+-p\s*)(?!\[REDACTED\])" + _VALUE)
 
-_SENSITIVE_KEY = re.compile(
-    r"(?i)(?:^|[_-])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|authorization|credentials?)(?:$|[_-])"
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NAME_SEPARATOR = re.compile(r"[^a-z0-9]+")
+_SENSITIVE_NAME_FRAGMENT = re.compile(
+    r"pass(?:word|wd|phrase)|secret|credential|api_?key|private_?key|access_?key"
 )
+_SENSITIVE_NAME_WORDS = frozenset({"token", "authorization", "cookie"})
+# Too ambiguous alone (``PWD`` is the working directory, ``key`` any lookup
+# key), so these count only as the last word of a longer name.
+_SENSITIVE_NAME_SUFFIXES = frozenset({"pwd", "pass", "key"})
+
+
+def _is_sensitive_name(name: str) -> bool:
+    """Whether a variable, flag, or metadata key name denotes a credential."""
+    normalized = _CAMEL_BOUNDARY.sub("_", name).lower()
+    if _SENSITIVE_NAME_FRAGMENT.search(normalized):
+        return True
+    words = [word for word in _NAME_SEPARATOR.split(normalized) if word]
+    if any(word in _SENSITIVE_NAME_WORDS for word in words):
+        return True
+    return len(words) > 1 and words[-1] in _SENSITIVE_NAME_SUFFIXES
+
+
+def _redact_named_assignment(match: re.Match[str]) -> str:
+    name = match.group(1)
+    if not _is_sensitive_name(name):
+        return match.group(0)
+    return f"{name}={_REDACTED}"
 
 
 def redact_text(value: str) -> str:
@@ -44,9 +98,14 @@ def redact_text(value: str) -> str:
     redacted = _AUTH_SCHEME.sub(rf"\1{_REDACTED}", redacted)
     redacted = _BASIC_AUTH.sub(rf"\1{_REDACTED}", redacted)
     redacted = _URL_USERINFO.sub(rf"\1{_REDACTED}@", redacted)
+    redacted = _SLACK_WEBHOOK.sub(rf"\1{_REDACTED}", redacted)
+    redacted = _USER_PASSWORD_FLAG.sub(rf"\1\2\3:{_REDACTED}", redacted)
+    redacted = _MYSQL_PASSWORD_FLAG.sub(rf"\1{_REDACTED}", redacted)
+    redacted = _SSHPASS_FLAG.sub(rf"\1{_REDACTED}", redacted)
     redacted = _SECRET_FLAG.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{_REDACTED}", redacted
     )
+    redacted = _NAMED_ASSIGNMENT.sub(_redact_named_assignment, redacted)
     redacted = _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group(1)}={_REDACTED}", redacted)
     return redacted
 
@@ -56,7 +115,7 @@ def redact(value: Any) -> Any:
         return redact_text(value)
     if isinstance(value, dict):
         return {
-            str(key): _REDACTED if _SENSITIVE_KEY.search(str(key)) else redact(item)
+            str(key): _REDACTED if _is_sensitive_name(str(key)) else redact(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
