@@ -1,8 +1,11 @@
 const PAGE_SIZE = 50;
 const POLL_MS = 5000;
+// While receipts keep arriving, stored snapshots are re-read at most this often;
+// in between, automatic refreshes verify the receipt chain only.
+const FULL_VERIFY_MS = 60000;
 const state = {
   events: [], total: 0, nextBeforeId: null, stats: null, verification: null,
-  config: { show_diffs: false }, selected: null, headHash: undefined, lastVerifiedAt: 0,
+  config: { show_diffs: false }, selected: null, headHash: undefined, lastVerifiedAt: 0, contentCheckDue: false,
 };
 const $ = (selector) => document.querySelector(selector);
 
@@ -202,9 +205,12 @@ async function loadEvents({ append = false, limit = PAGE_SIZE } = {}) {
   renderTimeline();
 }
 
-async function verifyChain() {
-  state.verification = await getJson('/api/verify');
-  state.lastVerifiedAt = Date.now();
+async function verifyChain({ full = true } = {}) {
+  const chainOnly = !full && state.verification?.valid === true && Date.now() - state.lastVerifiedAt < FULL_VERIFY_MS;
+  state.verification = await getJson(chainOnly ? '/api/verify?snapshots=false' : '/api/verify');
+  if (!chainOnly) state.lastVerifiedAt = Date.now();
+  // A chain-only result leaves stored content unchecked; poll() makes up for it.
+  state.contentCheckDue = chainOnly;
   updateMetrics();
 }
 
@@ -232,15 +238,25 @@ function setLive(connected) {
 async function poll() {
   if (document.visibilityState !== 'visible' || $('#receipt-dialog').open) return;
   try {
-    const stats = await getJson('/api/stats');
+    // The head is the cheapest way to learn whether anything was recorded.
+    const head = await getJson('/api/head');
     setLive(true);
-    if (stats.head_hash === state.headHash) return;
-    state.stats = stats;
-    state.headHash = stats.head_hash;
+    if (head.head_hash === state.headHash) {
+      // Recording stopped after a chain-only check: run the deferred full one.
+      if (state.contentCheckDue && Date.now() - state.lastVerifiedAt >= FULL_VERIFY_MS) await verifyChain();
+      return;
+    }
     // Refresh what is on screen without discarding pages the reader already loaded.
-    await loadEvents({ limit: Math.min(500, Math.max(PAGE_SIZE, state.events.length)) });
+    const [stats] = await Promise.all([
+      getJson('/api/stats'),
+      loadEvents({ limit: Math.min(500, Math.max(PAGE_SIZE, state.events.length)) }),
+    ]);
+    state.stats = stats;
+    // Remember the head read before the receipts were: a receipt recorded while
+    // they loaded then still differs from it and is fetched by the next poll.
+    state.headHash = head.head_hash;
     updateMetrics();
-    await verifyChain();
+    await verifyChain({ full: false });
   } catch {
     setLive(false);
   }

@@ -2436,15 +2436,13 @@ class EventStore:
         # One lock for the whole export, so the receipts, the verification
         # result, and the head all describe the same ledger state.
         with self._write_lock:
-            events: list[dict[str, Any]] = []
-            before_id: int | None = None
-            while True:
-                page = self.page_events(500, before_id=before_id)
-                events.extend(page["events"])
-                before_id = page["next_before_id"]
-                if before_id is None:
-                    break
-            events.reverse()
+            # Read once: paging here would reload the whole ledger per page.
+            with self._connect() as conn:
+                pruned, rolled_back = self._load_internal_state(conn)
+                rows = conn.execute(
+                    f"SELECT {self._select_columns(conn)} FROM events ORDER BY id"
+                ).fetchall()
+            events = [self._public_event(row, pruned, rolled_back) for row in rows]
             return {
                 "exported_at": datetime.now(UTC).isoformat(),
                 "glassbox_version": __version__,
