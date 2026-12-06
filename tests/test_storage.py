@@ -702,3 +702,7 @@ def test_dashboard_polls_the_head_and_can_verify_the_chain_only(tmp_path):
     assert "'/api/head'" in poll
     assert poll.index("'/api/head'") < poll.index("'/api/stats'")
     assert "/api/verify?snapshots=false" in script
+    # The cached head must be the one read before the receipts, and a deferred
+    # full verification must still run once recording stops.
+    assert "state.headHash = head.head_hash" in poll
+    assert poll.index("state.contentCheckDue") < poll.index("Promise.all")

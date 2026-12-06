@@ -5,7 +5,7 @@ const POLL_MS = 5000;
 const FULL_VERIFY_MS = 60000;
 const state = {
   events: [], total: 0, nextBeforeId: null, stats: null, verification: null,
-  config: { show_diffs: false }, selected: null, headHash: undefined, lastVerifiedAt: 0,
+  config: { show_diffs: false }, selected: null, headHash: undefined, lastVerifiedAt: 0, contentCheckDue: false,
 };
 const $ = (selector) => document.querySelector(selector);
 
@@ -209,6 +209,8 @@ async function verifyChain({ full = true } = {}) {
   const chainOnly = !full && state.verification?.valid === true && Date.now() - state.lastVerifiedAt < FULL_VERIFY_MS;
   state.verification = await getJson(chainOnly ? '/api/verify?snapshots=false' : '/api/verify');
   if (!chainOnly) state.lastVerifiedAt = Date.now();
+  // A chain-only result leaves stored content unchecked; poll() makes up for it.
+  state.contentCheckDue = chainOnly;
   updateMetrics();
 }
 
@@ -239,14 +241,20 @@ async function poll() {
     // The head is the cheapest way to learn whether anything was recorded.
     const head = await getJson('/api/head');
     setLive(true);
-    if (head.head_hash === state.headHash) return;
+    if (head.head_hash === state.headHash) {
+      // Recording stopped after a chain-only check: run the deferred full one.
+      if (state.contentCheckDue && Date.now() - state.lastVerifiedAt >= FULL_VERIFY_MS) await verifyChain();
+      return;
+    }
     // Refresh what is on screen without discarding pages the reader already loaded.
     const [stats] = await Promise.all([
       getJson('/api/stats'),
       loadEvents({ limit: Math.min(500, Math.max(PAGE_SIZE, state.events.length)) }),
     ]);
     state.stats = stats;
-    state.headHash = stats.head_hash;
+    // Remember the head read before the receipts were: a receipt recorded while
+    // they loaded then still differs from it and is fetched by the next poll.
+    state.headHash = head.head_hash;
     updateMetrics();
     await verifyChain({ full: false });
   } catch {
