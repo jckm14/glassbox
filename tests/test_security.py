@@ -352,3 +352,33 @@ def test_json_style_secret_in_a_command_body_is_redacted():
     assert "s3cret" not in redacted
     assert "passw0rd" not in redacted
     assert "deploy" in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'client --password "abc\\"defsecret" --verbose',
+        "client --password 'abc'defsecret --verbose",
+        "client --password 'abc'\"two defsecret\" --verbose",
+        'DB_PASSWORD="abc\\"defsecret" ./run.sh',
+        "DB_PASSWORD='abc'defsecret ./run.sh",
+        'password=abc"defsecret next',
+        "sshpass -p 'abc'defsecret ssh host",
+    ],
+)
+def test_escaped_quotes_and_adjacent_fragments_stay_inside_the_redaction(text):
+    redacted = redact_text(text)
+
+    assert "abc" not in redacted
+    assert "defsecret" not in redacted
+    assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["api-key-production", "api_key_production", "x-api-key", "refresh-token-v2"],
+)
+def test_hyphenated_sensitive_metadata_keys_are_redacted(key):
+    from glassbox.security import redact
+
+    assert redact({key: "hunter2"}) == {key: "[REDACTED]"}

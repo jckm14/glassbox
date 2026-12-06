@@ -33,9 +33,13 @@ _BASIC_AUTH = re.compile(
 # Anchored on the literal "://" so matching stays linear on long inputs.
 _URL_USERINFO = re.compile(r"(://[^\s/:@]+:)[^\s/@]+@")
 _SLACK_WEBHOOK = re.compile(r"(?i)(://hooks\.slack\.com/services/)[A-Za-z0-9/_-]+")
-# A quoted value is taken whole, so a secret containing spaces is not cut at
-# the first one. The unquoted form is the fallback and is tried last.
-_VALUE = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""
+# One shell word: quoted pieces (a double-quoted one may hold escaped quotes)
+# and bare pieces, in any mix, so a secret containing spaces is not cut at the
+# first one. Whatever follows up to the next separator is taken as well, which
+# keeps an unbalanced quote or trailing fragment inside the redaction. Nothing
+# follows the value in the patterns below and the pieces are possessive, so
+# matching cannot backtrack.
+_VALUE = r"""(?:(?:"(?:[^"\\\n]|\\.)*+"|'[^'\n]*+'|[^\s,;"']++)++[^\s,;]*+|[^\s,;]++)"""
 _SECRET_FLAG = re.compile(
     r"(?i)(--?(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret))(\s+|=)(?!\[REDACTED\])"
     + _VALUE
@@ -75,10 +79,14 @@ _SENSITIVE_NAME_SUFFIXES = frozenset({"pwd", "pass", "key"})
 
 def _is_sensitive_name(name: str) -> bool:
     """Whether a variable, flag, or metadata key name denotes a credential."""
-    normalized = _CAMEL_BOUNDARY.sub("_", name).lower()
-    if _SENSITIVE_NAME_FRAGMENT.search(normalized):
+    words = [
+        word
+        for word in _NAME_SEPARATOR.split(_CAMEL_BOUNDARY.sub("_", name).lower())
+        if word
+    ]
+    # Rejoined with one separator so ``api-key`` and ``api.key`` read as ``api_key``.
+    if _SENSITIVE_NAME_FRAGMENT.search("_".join(words)):
         return True
-    words = [word for word in _NAME_SEPARATOR.split(normalized) if word]
     if any(word in _SENSITIVE_NAME_WORDS for word in words):
         return True
     return len(words) > 1 and words[-1] in _SENSITIVE_NAME_SUFFIXES
